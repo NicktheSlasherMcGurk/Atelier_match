@@ -305,6 +305,7 @@
         <div class="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500 text-center sm:text-left">
             <p class="font-medium">🎨 Atelier Match — Che Artista Sei? • Profilazione Caratteriale &amp; Atlante d'Arte</p>
             <p class="text-slate-400">Un'idea di <span class="text-slate-600 font-semibold">Elisa Fain</span> e <span class="text-slate-600 font-semibold">Nicola Cavani</span></p>
+
         </div>
     </footer>
 
@@ -5164,27 +5165,45 @@
         /* ============================================================================
            9. CALCOLO MATCHING 6D (DISTANZA EUCLIDEA)
            ============================================================================ */
+        // Statistiche precalcolate per la standardizzazione (Z-score) di quiz e artisti
+        const QUIZ_MEAN = [4.35, 4.25, 4.2, 3.5, 4.85, 4.225];
+        const QUIZ_STD  = [0.193649, 0.223607, 0.25, 0.374166, 0.1, 0.227761];
+        const ARTIST_MEAN = [4.626667, 4.28, 4.373333, 3.76, 4.826667, 4.186667];
+        const ARTIST_STD  = [0.560317, 0.809279, 0.744282, 1.01771, 0.378535, 0.794872];
+
         function computeMatch() {
             const sums = [0, 0, 0, 0, 0, 0];
-            state.answers.forEach(opt => {
+            let answerHash = 0;
+            state.answers.forEach((opt, qIdx) => {
                 for (let i = 0; i < 6; i++) sums[i] += opt.delta[i];
+                const optIdx = QUESTIONS[qIdx] ? Math.max(0, QUESTIONS[qIdx].options.indexOf(opt)) : 0;
+                answerHash = (answerHash * 31 + (optIdx + 1) * (qIdx + 7)) >>> 0;
             });
             const count = Math.max(1, state.answers.length);
-            const userVec = sums.map(v => Number((v / count).toFixed(2)));
-            state.userVector = userVec;
+            const rawUserVec = sums.map(v => v / count);
+            state.userVector = rawUserVec.map(v => Number(v.toFixed(2)));
 
-            const maxDist = Math.sqrt(6 * 16); // max distanza in [1..5]^6
+            // Standardizzazione Z-score del profilo utente e degli artisti
+            const userZ = rawUserVec.map((v, i) => (v - QUIZ_MEAN[i]) / QUIZ_STD[i]);
+
             const ranked = ARTISTS.map(artist => {
                 let sq = 0;
                 for (let i = 0; i < 6; i++) {
-                    const diff = userVec[i] - artist.vec[i];
+                    const artZ = (artist.vec[i] - ARTIST_MEAN[i]) / ARTIST_STD[i];
+                    const diff = userZ[i] - artZ;
                     sq += diff * diff;
                 }
                 const dist = Math.sqrt(sq);
-                const rawPct = Math.max(0, 1 - dist / (maxDist * 0.78));
-                const affinity = Math.min(99, Math.max(54, Math.round(52 + rawPct * 47)));
-                return { artist, dist, affinity };
-            }).sort((a, b) => a.dist - b.dist);
+                // Tie-breaker deterministico basato sul pattern delle risposte (per vettori identici)
+                const tieKey = ((answerHash ^ Math.imul(artist.id, 2654435761)) >>> 0);
+                // Affinità calibrata in spazio Z-score (dist tipica 0..4.5)
+                const rawPct = Math.max(0, 1 - dist / 5.2);
+                const affinity = Math.min(99, Math.max(58, Math.round(56 + rawPct * 43)));
+                return { artist, dist, tieKey, affinity };
+            }).sort((a, b) => {
+                if (Math.abs(a.dist - b.dist) > 1e-9) return a.dist - b.dist;
+                return a.tieKey - b.tieKey;
+            });
 
             state.resultMatch = ranked[0].artist;
             state.resultScore = ranked[0].affinity;
